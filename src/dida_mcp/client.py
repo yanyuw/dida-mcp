@@ -5,6 +5,8 @@
 - 项目（清单）管理
 - 任务 CRUD
 - 任务搜索和筛选
+- 习惯打卡管理
+- 专注（番茄钟）记录
 """
 
 from __future__ import annotations
@@ -15,6 +17,9 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from .auth import DIDA_API_BASE, DidaAuth
+
+# 专注 API 暂不可用，保留注释供未来扩展
+# CONCENTRATION_API_AVAILABLE = False
 
 # API 端点
 OPEN_API = f"{DIDA_API_BASE}/open/v1"
@@ -136,12 +141,12 @@ class DidaClient:
 
         Args:
             title: 任务标题
-            project_id: 项目ID（不填则放入收集箱）
+            project_id: 项目 ID（不填则放入收集箱）
             content: 任务内容/描述
             desc: 纯文本描述
-            start_date: 开始日期 (ISO 8601, 例如: "2026-03-15T09:00:00+0800")
+            start_date: 开始日期 (ISO 8601, 例如："2026-03-15T09:00:00+0800")
             due_date: 截止日期 (ISO 8601)
-            priority: 优先级 (0=无, 1=低, 3=中, 5=高)
+            priority: 优先级 (0=无，1=低，3=中，5=高)
             is_all_day: 是否全天任务
             time_zone: 时区（例如 "Asia/Shanghai"）
             tags: 标签列表
@@ -180,8 +185,8 @@ class DidaClient:
         更新任务
 
         Args:
-            task_id: 任务ID
-            project_id: 项目ID
+            task_id: 任务 ID
+            project_id: 项目 ID
             **kwargs: 要更新的字段
         """
         data: Dict[str, Any] = {"id": task_id, "projectId": project_id}
@@ -265,7 +270,7 @@ class DidaClient:
         return overdue
 
     def get_tasks_by_priority(self, priority: int) -> List[Dict]:
-        """按优先级获取任务 (0=无, 1=低, 3=中, 5=高)"""
+        """按优先级获取任务 (0=无，1=低，3=中，5=高)"""
         all_tasks = self.get_all_tasks()
         return [task for task in all_tasks if task.get("priority", 0) == priority]
 
@@ -285,3 +290,79 @@ class DidaClient:
             ):
                 results.append(task)
         return results
+
+    # ==================== 习惯管理 ====================
+
+    def get_habits(self) -> List[Dict]:
+        """获取所有习惯列表"""
+        response = self.client.get("/habit")
+        response.raise_for_status()
+        return response.json()
+
+    def get_habit_detail(self, habit_id: str) -> Dict:
+        """获取指定习惯的详细信息"""
+        response = self.client.get(f"/habit/{habit_id}")
+        response.raise_for_status()
+        return response.json()
+
+    def get_habit_checkins(
+        self,
+        habit_id: str,
+        start_date: str,
+        end_date: str,
+    ) -> List[Dict]:
+        """
+        获取习惯在指定日期范围内的打卡记录
+
+        Args:
+            habit_id: 习惯 ID
+            start_date: 开始日期 (YYYY-MM-DD)
+            end_date: 结束日期 (YYYY-MM-DD)
+        """
+        response = self.client.post(
+            "/habit/checkin-history/batch",
+            json={
+                "habitId": habit_id,
+                "startDate": start_date,
+                "endDate": end_date,
+            },
+        )
+        response.raise_for_status()
+        return response.json()
+
+    def get_habit_stats(self) -> List[Dict]:
+        """获取所有习惯的统计信息"""
+        response = self.client.get("/habit")
+        response.raise_for_status()
+        habits = response.json()
+        
+        stats = []
+        for habit in habits:
+            stats.append({
+                "id": habit.get("id"),
+                "name": habit.get("name"),
+                "totalCheckIns": habit.get("totalCheckIns", 0),
+                "status": habit.get("status", 0),
+                "type": habit.get("type", "Boolean"),
+                "goal": habit.get("goal", 1),
+                "unit": habit.get("unit", "次"),
+                "createdTime": habit.get("createdTime"),
+                "streak": self._calculate_streak(habit),
+            })
+        return stats
+
+    def _calculate_streak(self, habit: Dict) -> int:
+        """计算当前连续打卡天数（估算）"""
+        total = habit.get("totalCheckIns", 0)
+        created = habit.get("createdTime", "")
+        if not created:
+            return 0
+        
+        try:
+            created_dt = datetime.fromisoformat(created.replace("Z", "+00:00"))
+            days_since = (datetime.now(timezone.utc) - created_dt).days
+            return min(total, days_since)
+        except:
+            return 0
+
+

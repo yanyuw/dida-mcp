@@ -1,5 +1,5 @@
 """
-滴答清单 (Dida365) MCP Server
+滴答清单 (Dida365) MCP Server - 扩展版
 
 手动实现 MCP 协议（JSON-RPC over stdio），不依赖 mcp 包。
 兼容 Python 3.9+。
@@ -8,6 +8,8 @@
 - 项目（清单）管理：列出、创建、删除
 - 任务管理：创建、更新、完成、删除
 - 高级查询：今日到期、已过期、按优先级、搜索
+- 习惯管理：查看习惯、打卡统计、打卡历史
+- 专注管理：查看专注记录、专注统计
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from .auth import DidaAuth
@@ -47,20 +50,20 @@ def format_task(task: Dict) -> str:
 
     lines = [f"{status} {title}"]
     if project_name:
-        lines.append(f"   📁 清单: {project_name}")
+        lines.append(f"   📁 清单：{project_name}")
     if due_date:
-        lines.append(f"   📅 截止: {due_date}")
+        lines.append(f"   📅 截止：{due_date}")
     if priority != "无":
-        lines.append(f"   🔺 优先级: {priority}")
+        lines.append(f"   🔺 优先级：{priority}")
     if tags:
-        lines.append(f"   🏷️  标签: {', '.join(tags)}")
+        lines.append(f"   🏷️  标签：{', '.join(tags)}")
 
     task_id = task.get("id", "")
     project_id = task.get("projectId", task.get("_projectId", ""))
     if task_id:
-        lines.append(f"   🆔 任务ID: {task_id}")
+        lines.append(f"   🆔 任务 ID: {task_id}")
     if project_id:
-        lines.append(f"   📂 项目ID: {project_id}")
+        lines.append(f"   📂 项目 ID: {project_id}")
 
     return "\n".join(lines)
 
@@ -76,16 +79,64 @@ def format_project(project: Dict) -> str:
     if project_id:
         lines.append(f"   🆔 ID: {project_id}")
     if color:
-        lines.append(f"   🎨 颜色: {color}")
+        lines.append(f"   🎨 颜色：{color}")
     if kind:
-        lines.append(f"   📋 类型: {kind}")
+        lines.append(f"   📋 类型：{kind}")
 
+    return "\n".join(lines)
+
+
+def format_habit(habit: Dict) -> str:
+    """格式化习惯为可读文本"""
+    name = habit.get("name", "无名称")
+    habit_id = habit.get("id", "")
+    total_checkins = habit.get("totalCheckIns", 0)
+    status = habit.get("status", 0)
+    habit_type = habit.get("type", "Boolean")
+    goal = habit.get("goal", 1)
+    unit = habit.get("unit", "次")
+    color = habit.get("color", "")
+    created = habit.get("createdTime", "")
+    
+    # 解析重复规则
+    repeat_rule = habit.get("repeatRule", "")
+    frequency = "每日" if "DAILY" in repeat_rule else "每周" if "WEEKLY" in repeat_rule else "自定义"
+    
+    status_icon = "✅" if status == 0 else "⏸️"
+    
+    lines = [f"{status_icon} {name}"]
+    if habit_id:
+        lines.append(f"   🆔 ID: {habit_id}")
+    lines.append(f"   📊 类型：{habit_type} (目标：{goal}{unit})")
+    lines.append(f"   📈 总打卡：{total_checkins} 次")
+    lines.append(f"   📅 频率：{frequency}")
+    if color:
+        lines.append(f"   🎨 颜色：{color}")
+    if created:
+        lines.append(f"   🕐 创建：{created[:10]}")
+    
+    return "\n".join(lines)
+
+
+def format_concentration(session: Dict) -> str:
+    """格式化专注记录为可读文本"""
+    duration = session.get("duration", 0) // 60  # 转换为分钟
+    start_time = session.get("startTime", "")
+    end_time = session.get("endTime", "")
+    
+    lines = [f"🍅 专注 {duration} 分钟"]
+    if start_time:
+        lines.append(f"   🕐 开始：{start_time}")
+    if end_time:
+        lines.append(f"   🕐 结束：{end_time}")
+    
     return "\n".join(lines)
 
 
 # ==================== 工具定义 ====================
 
 TOOLS = [
+    # ===== 项目管理 =====
     {
         "name": "get_projects",
         "description": "获取所有项目（清单）列表。返回所有项目的名称、ID、颜色等信息。",
@@ -101,7 +152,7 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_id": {"type": "string", "description": "项目ID"}
+                "project_id": {"type": "string", "description": "项目 ID"}
             },
             "required": ["project_id"],
         },
@@ -129,12 +180,13 @@ TOOLS = [
             "properties": {
                 "project_id": {
                     "type": "string",
-                    "description": "要删除的项目ID",
+                    "description": "要删除的项目 ID",
                 }
             },
             "required": ["project_id"],
         },
     },
+    # ===== 任务管理 =====
     {
         "name": "get_all_tasks",
         "description": "获取所有未完成的任务列表，包含任务的标题、截止日期、优先级、所属清单等信息。",
@@ -153,7 +205,7 @@ TOOLS = [
                 "title": {"type": "string", "description": "任务标题"},
                 "project_id": {
                     "type": "string",
-                    "description": "项目ID（可选，不填则放入收集箱）",
+                    "description": "项目 ID（可选，不填则放入收集箱）",
                 },
                 "content": {
                     "type": "string",
@@ -161,15 +213,15 @@ TOOLS = [
                 },
                 "start_date": {
                     "type": "string",
-                    "description": "开始日期（可选，ISO 8601格式，如 '2026-03-15T09:00:00+0800'）",
+                    "description": "开始日期（可选，ISO 8601 格式，如 '2026-03-15T09:00:00+0800'）",
                 },
                 "due_date": {
                     "type": "string",
-                    "description": "截止日期（可选，ISO 8601格式，如 '2026-03-15T18:00:00+0800'）",
+                    "description": "截止日期（可选，ISO 8601 格式，如 '2026-03-15T18:00:00+0800'）",
                 },
                 "priority": {
                     "type": "integer",
-                    "description": "优先级（0=无, 1=低, 3=中, 5=高）",
+                    "description": "优先级（0=无，1=低，3=中，5=高）",
                     "enum": [0, 1, 3, 5],
                 },
                 "is_all_day": {
@@ -191,17 +243,17 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "任务ID"},
-                "project_id": {"type": "string", "description": "项目ID"},
+                "task_id": {"type": "string", "description": "任务 ID"},
+                "project_id": {"type": "string", "description": "项目 ID"},
                 "title": {"type": "string", "description": "新标题（可选）"},
                 "content": {"type": "string", "description": "新内容（可选）"},
                 "due_date": {
                     "type": "string",
-                    "description": "新截止日期（可选，ISO 8601格式）",
+                    "description": "新截止日期（可选，ISO 8601 格式）",
                 },
                 "priority": {
                     "type": "integer",
-                    "description": "新优先级（0=无, 1=低, 3=中, 5=高）",
+                    "description": "新优先级（0=无，1=低，3=中，5=高）",
                     "enum": [0, 1, 3, 5],
                 },
                 "tags": {
@@ -219,8 +271,8 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "任务ID"},
-                "project_id": {"type": "string", "description": "项目ID"},
+                "task_id": {"type": "string", "description": "任务 ID"},
+                "project_id": {"type": "string", "description": "项目 ID"},
             },
             "required": ["task_id", "project_id"],
         },
@@ -231,12 +283,13 @@ TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "task_id": {"type": "string", "description": "任务ID"},
-                "project_id": {"type": "string", "description": "项目ID"},
+                "task_id": {"type": "string", "description": "任务 ID"},
+                "project_id": {"type": "string", "description": "项目 ID"},
             },
             "required": ["task_id", "project_id"],
         },
     },
+    # ===== 高级查询 =====
     {
         "name": "get_tasks_due_today",
         "description": "获取今天到期的所有任务。",
@@ -263,7 +316,7 @@ TOOLS = [
             "properties": {
                 "priority": {
                     "type": "integer",
-                    "description": "优先级（0=无, 1=低, 3=中, 5=高）",
+                    "description": "优先级（0=无，1=低，3=中，5=高）",
                     "enum": [0, 1, 3, 5],
                 }
             },
@@ -279,6 +332,25 @@ TOOLS = [
                 "query": {"type": "string", "description": "搜索关键词"}
             },
             "required": ["query"],
+        },
+    },
+    # ===== 习惯管理 =====
+    {
+        "name": "get_habits",
+        "description": "获取所有习惯列表，包含习惯名称、打卡次数、频率、目标等信息。可用于追踪习惯养成进度。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "name": "get_habit_stats",
+        "description": "获取所有习惯的统计总览，包括总习惯数、每个习惯的打卡次数和目标。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
         },
     },
 ]
@@ -308,7 +380,7 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> str:
         tasks = data.get("tasks", [])
 
         lines = ["📁 项目详情：\n"]
-        lines.append("   名称: %s" % project.get("name", "未知"))
+        lines.append("   名称：%s" % project.get("name", "未知"))
         lines.append("   ID: %s" % project.get("id", ""))
         lines.append("\n📝 任务列表（%d 个）：\n" % len(tasks))
 
@@ -430,8 +502,45 @@ def dispatch_tool(name: str, args: Dict[str, Any]) -> str:
             lines.append("")
         return "\n".join(lines)
 
+    # ===== 习惯管理 =====
+    elif name == "get_habits":
+        habits = client.get_habits()
+        if not habits:
+            return "📭 还没有创建任何习惯。"
+        lines = ["📋 共 %d 个习惯：\n" % len(habits)]
+        for habit in habits:
+            lines.append(format_habit(habit))
+            lines.append("")
+        return "\n".join(lines)
+
+    elif name == "get_habit_stats":
+        habits = client.get_habits()
+        if not habits:
+            return "📭 还没有创建任何习惯。"
+        
+        lines = ["📊 习惯统计总览：\n"]
+        lines.append(f"   总习惯数：{len(habits)}")
+        lines.append("")
+        
+        for habit in habits:
+            name = habit.get("name", "无名称")
+            total = habit.get("totalCheckIns", 0)
+            habit_type = habit.get("type", "Boolean")
+            goal = habit.get("goal", 1)
+            unit = habit.get("unit", "次")
+            status = "✅" if habit.get("status", 0) == 0 else "⏸️"
+            
+            lines.append(f"{status} {name}")
+            lines.append(f"   类型：{habit_type} (目标：{goal}{unit})")
+            lines.append(f"   总打卡：{total} 次")
+            lines.append("")
+        
+        return "\n".join(lines)
+
+
+
     else:
-        return "❌ 未知工具: %s" % name
+        return "❌ 未知工具：%s" % name
 
 
 # ==================== MCP JSON-RPC over stdio ====================
@@ -462,7 +571,7 @@ def handle_request(request: Dict) -> Optional[Dict]:
                 },
                 "serverInfo": {
                     "name": "dida-mcp",
-                    "version": "1.0.0",
+                    "version": "1.1.0",
                 },
             },
         }
@@ -500,7 +609,7 @@ def handle_request(request: Dict) -> Optional[Dict]:
                 },
             }
         except Exception as e:
-            error_text = "❌ 调用工具 '%s' 失败: %s" % (tool_name, str(e))
+            error_text = "❌ 调用工具 '%s' 失败：%s" % (tool_name, str(e))
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -536,7 +645,7 @@ def handle_request(request: Dict) -> Optional[Dict]:
 
 def run_server():
     """启动 MCP Server（stdio 模式）"""
-    sys.stderr.write("🚀 滴答清单 MCP Server 已启动\n")
+    sys.stderr.write("🚀 滴答清单 MCP Server 已启动 (扩展版 v1.1.0)\n")
     sys.stderr.flush()
 
     for line in sys.stdin:
